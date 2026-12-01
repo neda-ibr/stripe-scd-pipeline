@@ -1,0 +1,3 @@
+[
+  {"id": "in_1", "object": "invoice", "created": 1764500600, "customer": "cus_1", "status": "paid", "total": 1500, "lines": {"object": "list", "data": [{"id": "il_1", "amount": 1500}], "has_more": false}}
+]

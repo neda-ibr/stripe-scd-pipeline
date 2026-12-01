@@ -1,0 +1,240 @@
+version: 2
+
+# fct_invoice_line (point-in-time joins at invoice_created_at).
+# Epochs: 1700000000 = t0, 1700000100 = t1, 1700000200 = t2, 1700000300 = t3.
+
+unit_tests:
+  - name: invoice_after_cancellation_joins_final_version
+    description: Invoice created after the subscription was cancelled joins the final (cancelled) version.
+    model: fct_invoice_line
+    given:
+      - input: ref('int_invoice__latest')
+        format: sql
+        rows: |
+          select 'in_1' as invoice_id, 'cus_1' as customer_id, 'sub_1' as subscription_id, 'paid' as status,
+                 'usd' as currency, 4900::bigint as subtotal, to_timestamp(1700000300) as invoice_created_at,
+                 to_timestamp(1700000100) as invoice_date,
+                 '[{"id":"il_1","amount":4900,"period":{"start":1700000000,"end":1700000100},
+                    "parent":{"type":"subscription_item_details","subscription_item_details":{"proration":false}},
+                    "pricing":{"price_details":{"price":"price_1","product":"prod_1"}}}]'::json as lines
+      - input: ref('dim_customer')
+        format: sql
+        rows: |
+          select 'cus_1' as customer_id, 'csk_1' as customer_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_subscription')
+        format: sql
+        rows: |
+          select * from (values
+            ('sub_1', 'ssk_1', to_timestamp(1700000000), to_timestamp(1700000200)),
+            ('sub_1', 'ssk_2', to_timestamp(1700000200), null::timestamptz)
+          ) t(subscription_id, subscription_sk, valid_from, valid_to)
+      - input: ref('dim_price')
+        format: sql
+        rows: |
+          select 'price_1' as price_id, 'psk_1' as price_sk, 'prod_1' as product_id,
+                 to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_product')
+        format: sql
+        rows: |
+          select 'prod_1' as product_id, 'dsk_1' as product_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+    expect:
+      rows:
+        - {invoice_line_id: il_1, invoice_id: in_1, subscription_sk: ssk_2, customer_sk: csk_1,
+           price_sk: psk_1, product_sk: dsk_1, amount: 4900, is_proration: false}
+
+  - name: one_off_invoice_has_null_subscription_sk
+    description: An invoice without a subscription keeps its priced line but has a null subscription_sk.
+    model: fct_invoice_line
+    given:
+      - input: ref('int_invoice__latest')
+        format: sql
+        rows: |
+          select 'in_2' as invoice_id, 'cus_1' as customer_id, null::varchar as subscription_id, 'paid' as status,
+                 'usd' as currency, 2500::bigint as subtotal, to_timestamp(1700000300) as invoice_created_at,
+                 to_timestamp(1800000000) as invoice_date,
+                 '[{"id":"il_2","amount":2500,"period":{"start":1700000000,"end":1700000000},
+                    "parent":{"type":"invoice_item_details","invoice_item_details":{"proration":false}},
+                    "pricing":{"price_details":{"price":"price_1","product":"prod_1"}}}]'::json as lines
+      - input: ref('dim_customer')
+        format: sql
+        rows: |
+          select 'cus_1' as customer_id, 'csk_1' as customer_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_subscription')
+        format: sql
+        rows: |
+          select 'sub_1' as subscription_id, 'ssk_1' as subscription_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_price')
+        format: sql
+        rows: |
+          select 'price_1' as price_id, 'psk_1' as price_sk, 'prod_1' as product_id,
+                 to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_product')
+        format: sql
+        rows: |
+          select 'prod_1' as product_id, 'dsk_1' as product_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+    expect:
+      rows:
+        - {invoice_line_id: il_2, subscription_sk: null, customer_sk: csk_1, price_sk: psk_1, product_sk: dsk_1}
+
+  - name: proration_invoice_has_two_price_sks
+    description: A proration invoice (credit for the old price, charge for the new) joins two different price_sks.
+    model: fct_invoice_line
+    given:
+      - input: ref('int_invoice__latest')
+        format: sql
+        rows: |
+          select 'in_3' as invoice_id, 'cus_1' as customer_id, 'sub_1' as subscription_id, 'paid' as status,
+                 'usd' as currency, -1000::bigint as subtotal, to_timestamp(1700000300) as invoice_created_at,
+                 to_timestamp(1800000000) as invoice_date,
+                 '[{"id":"il_a","amount":-3000,"period":{"start":1700000000,"end":1700000100},
+                    "parent":{"type":"subscription_item_details","subscription_item_details":{"proration":true}},
+                    "pricing":{"price_details":{"price":"price_old","product":"prod_1"}}},
+                   {"id":"il_b","amount":2000,"period":{"start":1700000000,"end":1700000100},
+                    "parent":{"type":"subscription_item_details","subscription_item_details":{"proration":true}},
+                    "pricing":{"price_details":{"price":"price_new","product":"prod_1"}}}]'::json as lines
+      - input: ref('dim_customer')
+        format: sql
+        rows: |
+          select 'cus_1' as customer_id, 'csk_1' as customer_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_subscription')
+        format: sql
+        rows: |
+          select 'sub_1' as subscription_id, 'ssk_1' as subscription_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_price')
+        format: sql
+        rows: |
+          select * from (values
+            ('price_old', 'psk_old', 'prod_1', to_timestamp(1700000000), null::timestamptz),
+            ('price_new', 'psk_new', 'prod_1', to_timestamp(1700000000), null::timestamptz)
+          ) t(price_id, price_sk, product_id, valid_from, valid_to)
+      - input: ref('dim_product')
+        format: sql
+        rows: |
+          select 'prod_1' as product_id, 'dsk_1' as product_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+    expect:
+      rows:
+        - {invoice_line_id: il_a, price_sk: psk_old, is_proration: true, amount: -3000}
+        - {invoice_line_id: il_b, price_sk: psk_new, is_proration: true, amount: 2000}
+
+  - name: invoice_before_first_version_joins_earliest
+    description: >
+      An invoice dated before a dim's first version (second-resolution timestamps) falls back
+      to that id's earliest version instead of dropping the key.
+    model: fct_invoice_line
+    given:
+      - input: ref('int_invoice__latest')
+        format: sql
+        rows: |
+          select 'in_4' as invoice_id, 'cus_1' as customer_id, 'sub_1' as subscription_id, 'draft' as status,
+                 'usd' as currency, 100::bigint as subtotal, to_timestamp(1700000000) as invoice_created_at,
+                 to_timestamp(1800000000) as invoice_date,
+                 '[{"id":"il_4","amount":100,"period":{"start":1700000000,"end":1700000100},
+                    "parent":{"type":"subscription_item_details","subscription_item_details":{"proration":false}},
+                    "pricing":{"price_details":{"price":"price_1","product":"prod_1"}}}]'::json as lines
+      - input: ref('dim_customer')
+        format: sql
+        rows: |
+          select * from (values
+            ('cus_1', 'csk_1', to_timestamp(1700000001), to_timestamp(1700000100)),
+            ('cus_1', 'csk_2', to_timestamp(1700000100), null::timestamptz)
+          ) t(customer_id, customer_sk, valid_from, valid_to)
+      - input: ref('dim_subscription')
+        format: sql
+        rows: |
+          select 'sub_1' as subscription_id, 'ssk_1' as subscription_sk, to_timestamp(1700000001) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_price')
+        format: sql
+        rows: |
+          select 'price_1' as price_id, 'psk_1' as price_sk, 'prod_1' as product_id,
+                 to_timestamp(1700000001) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_product')
+        format: sql
+        rows: |
+          select 'prod_1' as product_id, 'dsk_1' as product_sk, to_timestamp(1700000001) as valid_from, null::timestamptz as valid_to
+    expect:
+      rows:
+        - {invoice_line_id: il_4, customer_sk: csk_1, subscription_sk: ssk_1, price_sk: psk_1, product_sk: dsk_1}
+
+  - name: adhoc_price_line_keeps_ids_and_null_sks
+    description: >
+      A line whose price has no dim_price version (inline price_data price) keeps price_id and
+      product_id, is flagged is_adhoc_price, and has null price_sk and product_sk.
+    model: fct_invoice_line
+    given:
+      - input: ref('int_invoice__latest')
+        format: sql
+        rows: |
+          select 'in_5' as invoice_id, 'cus_1' as customer_id, null::varchar as subscription_id, 'paid' as status,
+                 'usd' as currency, 2500::bigint as subtotal, to_timestamp(1700000300) as invoice_created_at,
+                 to_timestamp(1800000000) as invoice_date,
+                 '[{"id":"il_5","amount":2500,"period":{"start":1700000000,"end":1700000000},
+                    "parent":{"type":"invoice_item_details","invoice_item_details":{"proration":false}},
+                    "pricing":{"price_details":{"price":"price_adhoc","product":"prod_adhoc"}}}]'::json as lines
+      - input: ref('dim_customer')
+        format: sql
+        rows: |
+          select 'cus_1' as customer_id, 'csk_1' as customer_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_subscription')
+        format: sql
+        rows: |
+          select 'sub_1' as subscription_id, 'ssk_1' as subscription_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_price')
+        format: sql
+        rows: |
+          select 'price_1' as price_id, 'psk_1' as price_sk, 'prod_1' as product_id,
+                 to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+      - input: ref('dim_product')
+        format: sql
+        rows: |
+          select 'prod_1' as product_id, 'dsk_1' as product_sk, to_timestamp(1700000000) as valid_from, null::timestamptz as valid_to
+    expect:
+      rows:
+        - {invoice_line_id: il_5, price_id: price_adhoc, product_id: prod_adhoc, is_adhoc_price: true,
+           price_sk: null, product_sk: null, customer_sk: csk_1}
+
+  - name: mid_history_invoice_joins_closed_version
+    description: >
+      An invoice created inside a closed (older) version joins that version while a newer one
+      exists. invoice_date sits in the newer version, so joining on it would pick the wrong key.
+    model: fct_invoice_line
+    given:
+      - input: ref('int_invoice__latest')
+        format: sql
+        rows: |
+          select 'in_6' as invoice_id, 'cus_1' as customer_id, 'sub_1' as subscription_id, 'paid' as status,
+                 'usd' as currency, 100::bigint as subtotal, to_timestamp(1700000100) as invoice_created_at,
+                 to_timestamp(1700000300) as invoice_date,
+                 '[{"id":"il_6","amount":100,"period":{"start":1700000000,"end":1700000100},
+                    "parent":{"type":"subscription_item_details","subscription_item_details":{"proration":false}},
+                    "pricing":{"price_details":{"price":"price_1","product":"prod_1"}}}]'::json as lines
+      - input: ref('dim_customer')
+        format: sql
+        rows: |
+          select * from (values
+            ('cus_1', 'csk_1', to_timestamp(1700000000), to_timestamp(1700000200)),
+            ('cus_1', 'csk_2', to_timestamp(1700000200), null::timestamptz)
+          ) t(customer_id, customer_sk, valid_from, valid_to)
+      - input: ref('dim_subscription')
+        format: sql
+        rows: |
+          select * from (values
+            ('sub_1', 'ssk_1', to_timestamp(1700000000), to_timestamp(1700000200)),
+            ('sub_1', 'ssk_2', to_timestamp(1700000200), null::timestamptz)
+          ) t(subscription_id, subscription_sk, valid_from, valid_to)
+      - input: ref('dim_price')
+        format: sql
+        rows: |
+          select * from (values
+            ('price_1', 'psk_1', 'prod_1', to_timestamp(1700000000), to_timestamp(1700000200)),
+            ('price_1', 'psk_2', 'prod_1', to_timestamp(1700000200), null::timestamptz)
+          ) t(price_id, price_sk, product_id, valid_from, valid_to)
+      - input: ref('dim_product')
+        format: sql
+        rows: |
+          select * from (values
+            ('prod_1', 'dsk_1', to_timestamp(1700000000), to_timestamp(1700000200)),
+            ('prod_1', 'dsk_2', to_timestamp(1700000200), null::timestamptz)
+          ) t(product_id, product_sk, valid_from, valid_to)
+    expect:
+      rows:
+        - {invoice_line_id: il_6, customer_sk: csk_1, subscription_sk: ssk_1, price_sk: psk_1, product_sk: dsk_1}

@@ -1,0 +1,14 @@
+version: 2
+
+# The lake is read with read_ndjson_objects (see macros/lake.sql), so these are
+# documentation only; DuckDB globs the files directly.
+sources:
+  - name: lake
+    description: JSONL lake written by the extractor, one JSON object per line.
+    meta:
+      layout: entity=<plural>/kind=<baseline|incremental>/dt=YYYY-MM-DD/run_id=<id>/part-0000.jsonl
+    tables:
+      - name: events
+        description: "entity=events/kind=incremental/**"
+      - name: baseline
+        description: "entity=*/kind=baseline/**"

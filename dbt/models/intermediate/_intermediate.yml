@@ -1,0 +1,143 @@
+version: 2
+
+# Change streams (macros/stripe_change_stream.sql). row_hash = tracked_hash of the
+# columns listed under meta.tracked_columns, in that order.
+
+models:
+  - name: int_customer__changes
+    description: One row per version of each Stripe customer, ordered by order_seq.
+    meta:
+      tracked_columns: [email, name, phone, address_line1, address_city, address_postal_code, address_country, currency, delinquent]
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "object_id || '|' || order_seq"
+    columns:
+      - name: object_id
+        data_tests: [not_null]
+      - name: changed_at
+        data_tests: [not_null]
+      - name: source
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [event, inferred, baseline]
+      - name: is_deleted
+        data_tests: [not_null]
+      - name: history_complete
+        data_tests: [not_null]
+      - name: row_hash
+        data_tests: [not_null]
+      - name: order_seq
+        description: 1..n per object_id in change order; Task 7 orders versions by it.
+        data_tests: [not_null]
+      - name: _loaded_at
+        data_tests: [not_null]
+  - name: int_product__changes
+    description: One row per version of each Stripe product, ordered by order_seq.
+    meta:
+      tracked_columns: [name, description, active]
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "object_id || '|' || order_seq"
+    columns:
+      - name: object_id
+        data_tests: [not_null]
+      - name: changed_at
+        data_tests: [not_null]
+      - name: source
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [event, inferred, baseline]
+      - name: is_deleted
+        data_tests: [not_null]
+      - name: history_complete
+        data_tests: [not_null]
+      - name: row_hash
+        data_tests: [not_null]
+      - name: order_seq
+        description: 1..n per object_id in change order; Task 7 orders versions by it.
+        data_tests: [not_null]
+      - name: _loaded_at
+        data_tests: [not_null]
+  - name: int_price__changes
+    description: One row per version of each Stripe price, ordered by order_seq.
+    meta:
+      tracked_columns: [product_id, nickname, unit_amount, currency, recurring_interval, active]
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "object_id || '|' || order_seq"
+    columns:
+      - name: object_id
+        data_tests: [not_null]
+      - name: changed_at
+        data_tests: [not_null]
+      - name: source
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [event, inferred, baseline]
+      - name: is_deleted
+        data_tests: [not_null]
+      - name: history_complete
+        data_tests: [not_null]
+      - name: row_hash
+        data_tests: [not_null]
+      - name: order_seq
+        description: 1..n per object_id in change order; Task 7 orders versions by it.
+        data_tests: [not_null]
+      - name: _loaded_at
+        data_tests: [not_null]
+  - name: int_subscription__changes
+    description: One row per version of each Stripe subscription, ordered by order_seq.
+    meta:
+      tracked_columns: [customer_id, status, primary_price_id, item_count, quantity, cancel_at_period_end, canceled_at]
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "object_id || '|' || order_seq"
+    columns:
+      - name: object_id
+        data_tests: [not_null]
+      - name: changed_at
+        data_tests: [not_null]
+      - name: source
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [event, inferred, baseline]
+      - name: is_deleted
+        data_tests: [not_null]
+      - name: history_complete
+        data_tests: [not_null]
+      - name: row_hash
+        data_tests: [not_null]
+      - name: order_seq
+        description: 1..n per object_id in change order; Task 7 orders versions by it.
+        data_tests: [not_null]
+      - name: _loaded_at
+        data_tests: [not_null]
+  - name: int_invoice__latest
+    description: Latest state of each invoice (last event by the change-stream order, else baseline).
+    columns:
+      - name: invoice_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests: [not_null]
+      - name: subscription_id
+        description: parent.subscription_details.subscription; null for one-off invoices.
+      - name: invoice_created_at
+        description: Real time of the invoice's earliest event (else object.created). Used for dimension joins.
+        data_tests: [not_null]
+      - name: invoice_date
+        description: The invoice object's created (Stripe test-clock time for simulated invoices).
+        data_tests: [not_null]
+      - name: lines
+        description: JSON array lines.data. Assumes lines.has_more = false (true for every fixture invoice).

@@ -1,0 +1,26 @@
+[project]
+name = "stripe-scd"
+version = "0.1.0"
+description = "Stripe test-mode to JSONL lake to dbt-duckdb SCD2 pipeline"
+license = "MIT"
+authors = [
+    { name = "Neda", email = "139117686+neda-ibr@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "dbt-core>=1.8",
+    "dbt-duckdb>=1.11.1",
+    "duckdb>=2.0.1",
+    "python-dotenv>=1.2.4",
+    "stripe>=17.1.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.33,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

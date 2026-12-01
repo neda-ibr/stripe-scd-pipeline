@@ -1,0 +1,3 @@
+[
+  {"id": "price_1", "object": "price", "created": 1764500300, "product": "prod_1", "currency": "usd", "unit_amount": 1500, "recurring": {"interval": "month"}, "active": true}
+]

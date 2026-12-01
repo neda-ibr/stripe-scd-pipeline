@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: stg_stripe__baseline
+    columns:
+      - name: baseline_key
+        data_tests: [unique, not_null]
+      - name: entity
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [customer, product, price, subscription, invoice]
+      - name: object_id
+        data_tests: [not_null]
+  - name: stg_stripe__events
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: entity
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [customer, product, price, subscription, invoice]
+      - name: object_id
+        data_tests: [not_null]

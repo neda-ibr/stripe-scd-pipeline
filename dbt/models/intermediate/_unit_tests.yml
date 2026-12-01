@@ -1,0 +1,571 @@
+version: 2
+
+# Inputs are given as SQL so JSON columns are real JSON (::json) and timestamps are
+# timestamptz. Epochs used: 1700000000 = 2023-11-14 22:13:20 UTC, +100 s = 22:15:00,
+# +200 s = 22:16:40, 1700086400 = 2023-11-15 22:13:20 UTC.
+
+unit_tests:
+  - name: events_win_over_baseline
+    description: An id with a created event uses events only; its baseline row adds nothing.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.created', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000100,"email":"a@example.com","address":{"city":"İzmir"},"metadata":{}}'::json,
+             null::json, to_timestamp(1700000100), 0, 1, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_2', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000100,"email":"a@example.com","address":{"city":"Ankara"},"metadata":{}}'::json,
+             '{"address":{"city":"İzmir"}}'::json, to_timestamp(1700000200), 1, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select * from (values
+            ('customer|cus_1', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000100,"email":"a@example.com","address":{"city":"Bursa"},"metadata":{}}'::json,
+             to_timestamp(1700000100), '2023-12-01 00:00:00+00'::timestamptz, 'r1')
+          ) t(baseline_key, entity, object_id, object, object_created_at, _extracted_at, _run_id)
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, source: event, event_id: evt_1, address_city: İzmir, history_complete: true}
+        - {object_id: cus_1, order_seq: 2, source: event, event_id: evt_2, address_city: Ankara, history_complete: true}
+
+  - name: old_object_gets_inferred_start
+    description: >
+      Only an update is held: the state before it (previous_attributes applied back) is an
+      inferred row dated object.created, then the event; history is not complete.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com","address":{"line1":"1 Sk","city":"Ankara"},"metadata":{}}'::json,
+             '{"address":{"city":"İzmir"}}'::json, to_timestamp(1700086400), 1, 0, 'r2',
+             '2023-12-02 00:00:00+00'::timestamptz, '2023-12-02 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select * from (values
+            ('customer|cus_1', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com","address":{"line1":"1 Sk","city":"Ankara"},"metadata":{}}'::json,
+             to_timestamp(1700000000), '2023-12-01 00:00:00+00'::timestamptz, 'r1')
+          ) t(baseline_key, entity, object_id, object, object_created_at, _extracted_at, _run_id)
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, source: inferred, event_id: null, address_city: İzmir, address_line1: 1 Sk,
+           changed_at: "2023-11-14 22:13:20+00", history_complete: false, _loaded_at: "2023-12-01 00:00:00+00"}
+        - {object_id: cus_1, order_seq: 2, source: event, event_id: evt_1, address_city: Ankara, address_line1: 1 Sk,
+           changed_at: "2023-11-15 22:13:20+00", history_complete: false, _loaded_at: "2023-12-02 00:00:00+00"}
+
+  - name: baseline_only_object
+    description: No events at all, so one baseline row dated object.created.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_x', 'customer.created', 'customer', 'cus_other',
+             '{"id":"cus_other","created":1700000000}'::json,
+             null::json, to_timestamp(1700000000), 0, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+          where false
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select * from (values
+            ('customer|cus_2', 'customer', 'cus_2',
+             '{"id":"cus_2","created":1700000000,"email":"b@example.com","address":{"city":"Bursa"},"delinquent":false}'::json,
+             to_timestamp(1700000000), '2023-12-01 00:00:00+00'::timestamptz, 'r1')
+          ) t(baseline_key, entity, object_id, object, object_created_at, _extracted_at, _run_id)
+    expect:
+      rows:
+        - {object_id: cus_2, order_seq: 1, source: baseline, event_id: null, address_city: Bursa, delinquent: false,
+           changed_at: "2023-11-14 22:13:20+00", history_complete: false, is_deleted: false,
+           _loaded_at: "2023-12-01 00:00:00+00"}
+
+  - name: noop_update_collapsed
+    description: >
+      Two metadata-only updates in a row add no rows (each matches the previous kept row);
+      a later real change still does.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.created', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com","metadata":{}}'::json,
+             null::json, to_timestamp(1700000000), 0, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_2', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com","metadata":{"k":"1"}}'::json,
+             '{"metadata":{"k":null}}'::json, to_timestamp(1700000100), 1, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_3', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com","metadata":{"k":"2"}}'::json,
+             '{"metadata":{"k":"1"}}'::json, to_timestamp(1700000200), 1, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_4', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"c@example.com","metadata":{"k":"2"}}'::json,
+             '{"email":"a@example.com"}'::json, to_timestamp(1700086400), 1, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select null::varchar as baseline_key, null::varchar as entity, null::varchar as object_id,
+                 null::json as object, null::timestamptz as object_created_at,
+                 null::timestamptz as _extracted_at, null::varchar as _run_id
+          where false
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, event_id: evt_1, email: a@example.com}
+        - {object_id: cus_1, order_seq: 2, event_id: evt_4, email: c@example.com}
+
+  - name: delete_kept_even_if_hash_same
+    description: customer.deleted carries the same tracked values but is kept, flagged deleted.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.created', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com"}'::json,
+             null::json, to_timestamp(1700000000), 0, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_2', 'customer.deleted', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com"}'::json,
+             null::json, to_timestamp(1700000200), 5, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select null::varchar as baseline_key, null::varchar as entity, null::varchar as object_id,
+                 null::json as object, null::timestamptz as object_created_at,
+                 null::timestamptz as _extracted_at, null::varchar as _run_id
+          where false
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, event_id: evt_1, is_deleted: false}
+        - {object_id: cus_1, order_seq: 2, event_id: evt_2, is_deleted: true}
+
+  - name: same_second_events_ordered_deterministically
+    description: >
+      Three events share one created second. Order is type_rank, then _api_rank desc (higher
+      rank = older in Stripe's newest-first listing). Raw _api_rank alone would put the created
+      event last, and event_id order would put evt_a first; neither is used.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_z', 'customer.created', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000100,"address":{"city":"İzmir"}}'::json,
+             null::json, to_timestamp(1700000100), 0, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_b', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000100,"address":{"city":"Bursa"}}'::json,
+             '{"address":{"city":"İzmir"}}'::json, to_timestamp(1700000100), 1, 2, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_a', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000100,"address":{"city":"Ankara"}}'::json,
+             '{"address":{"city":"Bursa"}}'::json, to_timestamp(1700000100), 1, 1, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select null::varchar as baseline_key, null::varchar as entity, null::varchar as object_id,
+                 null::json as object, null::timestamptz as object_created_at,
+                 null::timestamptz as _extracted_at, null::varchar as _run_id
+          where false
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, event_id: evt_z, address_city: İzmir, type_rank: 0, _api_rank: 0}
+        - {object_id: cus_1, order_seq: 2, event_id: evt_b, address_city: Bursa, type_rank: 1, _api_rank: 2}
+        - {object_id: cus_1, order_seq: 3, event_id: evt_a, address_city: Ankara, type_rank: 1, _api_rank: 1}
+
+  - name: cancellation_is_status_change
+    description: customer.subscription.deleted is a status change to canceled, not a delete.
+    model: int_subscription__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.subscription.created', 'subscription', 'sub_1',
+             '{"id":"sub_1","created":1700000000,"customer":"cus_1","status":"active","cancel_at_period_end":false,"canceled_at":null,
+               "items":{"data":[{"price":{"id":"price_1"},"quantity":2}],"total_count":1}}'::json,
+             null::json, to_timestamp(1700000000), 0, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_2', 'customer.subscription.deleted', 'subscription', 'sub_1',
+             '{"id":"sub_1","created":1700000000,"customer":"cus_1","status":"canceled","cancel_at_period_end":false,"canceled_at":1700086400,
+               "items":{"data":[{"price":{"id":"price_1"},"quantity":2}],"total_count":1}}'::json,
+             null::json, to_timestamp(1700086400), 5, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select null::varchar as baseline_key, null::varchar as entity, null::varchar as object_id,
+                 null::json as object, null::timestamptz as object_created_at,
+                 null::timestamptz as _extracted_at, null::varchar as _run_id
+          where false
+    expect:
+      rows:
+        - {object_id: sub_1, order_seq: 1, status: active, primary_price_id: price_1, quantity: 2, item_count: 1,
+           customer_id: cus_1, canceled_at: null, is_deleted: false}
+        - {object_id: sub_1, order_seq: 2, status: canceled, primary_price_id: price_1, quantity: 2, item_count: 1,
+           customer_id: cus_1, canceled_at: "2023-11-15 22:13:20", is_deleted: false}
+
+  - name: invoice_latest_uses_order_key_and_real_time
+    description: >
+      Latest state = last event by the change-stream order key (created and paid share a second,
+      raw _api_rank says created is newest). invoice_created_at is the earliest event's real time;
+      invoice_date is the object's own (test-clock) created.
+    model: int_invoice__latest
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'invoice.created', 'invoice', 'in_1',
+             '{"id":"in_1","created":1700086400,"customer":"cus_1","status":"draft","currency":"usd","subtotal":4900,
+               "parent":{"type":"subscription_details","subscription_details":{"subscription":"sub_1"}},
+               "lines":{"data":[{"id":"il_1","amount":4900}],"has_more":false}}'::json,
+             null::json, to_timestamp(1700000000), 0, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_2', 'invoice.paid', 'invoice', 'in_1',
+             '{"id":"in_1","created":1700086400,"customer":"cus_1","status":"paid","currency":"usd","subtotal":4900,
+               "parent":{"type":"subscription_details","subscription_details":{"subscription":"sub_1"}},
+               "lines":{"data":[{"id":"il_1","amount":4900}],"has_more":false}}'::json,
+             '{"status":"open"}'::json, to_timestamp(1700000000), 4, 1, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('evt_3', 'invoice.created', 'invoice', 'in_2',
+             '{"id":"in_2","created":1700086400,"customer":"cus_2","status":"draft","currency":"usd","subtotal":100,
+               "parent":null,"lines":{"data":[],"has_more":false}}'::json,
+             null::json, to_timestamp(1700000200), 0, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select * from (values
+            ('invoice|in_1', 'invoice', 'in_1',
+             '{"id":"in_1","created":1700086400,"customer":"cus_1","status":"void","currency":"usd"}'::json,
+             to_timestamp(1700086400), '2023-12-01 00:00:00+00'::timestamptz, 'r1'),
+            ('invoice|in_3', 'invoice', 'in_3',
+             '{"id":"in_3","created":1700086400,"customer":"cus_3","status":"open","currency":"eur","subtotal":7,
+               "lines":{"data":[]}}'::json,
+             to_timestamp(1700086400), '2023-12-01 00:00:00+00'::timestamptz, 'r1')
+          ) t(baseline_key, entity, object_id, object, object_created_at, _extracted_at, _run_id)
+    expect:
+      rows:
+        - {invoice_id: in_1, customer_id: cus_1, subscription_id: sub_1, status: paid, subtotal: 4900,
+           invoice_created_at: "2023-11-14 22:13:20+00", invoice_date: "2023-11-15 22:13:20+00"}
+        - {invoice_id: in_2, customer_id: cus_2, subscription_id: null, status: draft, subtotal: 100,
+           invoice_created_at: "2023-11-14 22:16:40+00", invoice_date: "2023-11-15 22:13:20+00"}
+        - {invoice_id: in_3, customer_id: cus_3, subscription_id: null, status: open, subtotal: 7,
+           invoice_created_at: "2023-11-15 22:13:20+00", invoice_date: "2023-11-15 22:13:20+00"}
+
+  - name: inferred_start_with_json_null_previous_attributes
+    description: previous_attributes is JSON null, so the inferred row is the event object as is.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"email":"a@example.com","address":{"city":"Ankara"}}'::json,
+             'null'::json, to_timestamp(1700086400), 1, 0, 'r2',
+             '2023-12-02 00:00:00+00'::timestamptz, '2023-12-02 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select null::varchar as baseline_key, null::varchar as entity, null::varchar as object_id,
+                 null::json as object, null::timestamptz as object_created_at,
+                 null::timestamptz as _extracted_at, null::varchar as _run_id
+          where false
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, source: inferred, email: a@example.com, address_city: Ankara}
+
+  - name: inferred_loaded_at_falls_back_to_earliest_event
+    description: >
+      No baseline row: the inferred row's _loaded_at is the earliest event's _loaded_at
+      (by stream order, not the smallest _loaded_at).
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"address":{"city":"Ankara"}}'::json,
+             '{"address":{"city":"İzmir"}}'::json, to_timestamp(1700000100), 1, 0, 'r2',
+             '2023-12-03 00:00:00+00'::timestamptz, '2023-12-03 00:00:00+00'::timestamptz),
+            ('evt_2', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700000000,"address":{"city":"Bursa"}}'::json,
+             '{"address":{"city":"Ankara"}}'::json, to_timestamp(1700000200), 1, 0, 'r1',
+             '2023-12-02 00:00:00+00'::timestamptz, '2023-12-02 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select null::varchar as baseline_key, null::varchar as entity, null::varchar as object_id,
+                 null::json as object, null::timestamptz as object_created_at,
+                 null::timestamptz as _extracted_at, null::varchar as _run_id
+          where false
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, source: inferred, address_city: İzmir, _loaded_at: "2023-12-03 00:00:00+00"}
+        - {object_id: cus_1, order_seq: 2, source: event, address_city: Ankara, _loaded_at: "2023-12-03 00:00:00+00"}
+        - {object_id: cus_1, order_seq: 3, source: event, address_city: Bursa, _loaded_at: "2023-12-02 00:00:00+00"}
+
+  - name: inferred_start_never_after_first_event
+    description: >
+      object.created (test-clock time) is later than the first event; the inferred row is
+      dated at the event time instead and still sorts first.
+    model: int_customer__changes
+    given:
+      - input: ref('stg_stripe__events')
+        format: sql
+        rows: |
+          select * from (values
+            ('evt_1', 'customer.updated', 'customer', 'cus_1',
+             '{"id":"cus_1","created":1700086400,"address":{"city":"Ankara"}}'::json,
+             '{"address":{"city":"İzmir"}}'::json, to_timestamp(1700000000), 1, 0, 'r1',
+             '2023-12-01 00:00:00+00'::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(event_id, event_type, entity, object_id, object, previous_attributes, event_created_at,
+              type_rank, _api_rank, _run_id, _extracted_at, _loaded_at)
+      - input: ref('stg_stripe__baseline')
+        format: sql
+        rows: |
+          select null::varchar as baseline_key, null::varchar as entity, null::varchar as object_id,
+                 null::json as object, null::timestamptz as object_created_at,
+                 null::timestamptz as _extracted_at, null::varchar as _run_id
+          where false
+    expect:
+      rows:
+        - {object_id: cus_1, order_seq: 1, source: inferred, address_city: İzmir, changed_at: "2023-11-14 22:13:20+00"}
+        - {object_id: cus_1, order_seq: 2, source: event, address_city: Ankara, changed_at: "2023-11-14 22:13:20+00"}
+
+  # ---- dim_customer (macros/scd2_from_changes.sql) ----
+  # Change rows are given as (object_id, changed_at, address_city, is_deleted, order_seq,
+  # _loaded_at); other columns are filled in. t1/t2/t3 = 1700000000/+100/+200
+  # (22:13:20, 22:15:00, 22:16:40 UTC). Loads: L1 = 2023-12-01, L2 = 2023-12-02.
+
+  - name: late_event_inserted_between_versions
+    description: >
+      Incremental run: the dim holds cus_1 versions at t1 and t3; a late event at t2 arrives
+      in a newer load. cus_1's whole chain is rebuilt as t1-t2, t2-t3, t3-open.
+    model: dim_customer
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: ref('int_customer__changes')
+        format: sql
+        rows: |
+          select object_id, changed_at, 'event' as source, null::varchar as event_id,
+                 null::varchar as event_type, is_deleted, true as history_complete,
+                 null::varchar as email, null::varchar as name, null::varchar as phone,
+                 null::varchar as address_line1, address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 md5(address_city) as row_hash, order_seq::bigint as order_seq,
+                 null::integer as type_rank, null::integer as _api_rank, null::varchar as _run_id,
+                 _loaded_at
+          from (values
+            ('cus_1', to_timestamp(1700000000), 'İzmir', false, 1, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_1', to_timestamp(1700000100), 'Ankara', false, 2, '2023-12-02 00:00:00+00'::timestamptz),
+            ('cus_1', to_timestamp(1700000200), 'Bursa', false, 3, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(object_id, changed_at, address_city, is_deleted, order_seq, _loaded_at)
+      - input: this
+        format: sql
+        rows: |
+          select md5(customer_id || '|' || cast(valid_from at time zone 'UTC' as varchar)) as customer_sk,
+                 customer_id, null::varchar as email, null::varchar as name, null::varchar as phone,
+                 null::varchar as address_line1, address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 valid_from, valid_to, valid_to is null as is_current, false as is_deleted,
+                 true as history_complete, md5(address_city) as row_hash, _loaded_at
+          from (values
+            ('cus_1', 'İzmir', to_timestamp(1700000000), to_timestamp(1700000200), '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_1', 'Bursa', to_timestamp(1700000200), null::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(customer_id, address_city, valid_from, valid_to, _loaded_at)
+    expect:
+      rows:
+        - {customer_id: cus_1, address_city: İzmir, valid_from: "2023-11-14 22:13:20+00", valid_to: "2023-11-14 22:15:00+00", is_current: false}
+        - {customer_id: cus_1, address_city: Ankara, valid_from: "2023-11-14 22:15:00+00", valid_to: "2023-11-14 22:16:40+00", is_current: false}
+        - {customer_id: cus_1, address_city: Bursa, valid_from: "2023-11-14 22:16:40+00", valid_to: null, is_current: true}
+
+  - name: untouched_ids_not_rewritten
+    description: >
+      Incremental run: cus_2 has no change newer than the dim's max _loaded_at, so it yields
+      no output rows and delete+insert leaves its stored rows alone; cus_1 has one and is rebuilt.
+    model: dim_customer
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: ref('int_customer__changes')
+        format: sql
+        rows: |
+          select object_id, changed_at, 'event' as source, null::varchar as event_id,
+                 null::varchar as event_type, is_deleted, true as history_complete,
+                 null::varchar as email, null::varchar as name, null::varchar as phone,
+                 null::varchar as address_line1, address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 md5(address_city) as row_hash, order_seq::bigint as order_seq,
+                 null::integer as type_rank, null::integer as _api_rank, null::varchar as _run_id,
+                 _loaded_at
+          from (values
+            ('cus_1', to_timestamp(1700000000), 'İzmir', false, 1, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_1', to_timestamp(1700000100), 'Ankara', false, 2, '2023-12-02 00:00:00+00'::timestamptz),
+            ('cus_2', to_timestamp(1700000000), 'Bursa', false, 1, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(object_id, changed_at, address_city, is_deleted, order_seq, _loaded_at)
+      - input: this
+        format: sql
+        rows: |
+          select md5(customer_id || '|' || cast(valid_from at time zone 'UTC' as varchar)) as customer_sk,
+                 customer_id, null::varchar as email, null::varchar as name, null::varchar as phone,
+                 null::varchar as address_line1, address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 valid_from, valid_to, valid_to is null as is_current, false as is_deleted,
+                 true as history_complete, md5(address_city) as row_hash, _loaded_at
+          from (values
+            ('cus_1', 'İzmir', to_timestamp(1700000000), null::timestamptz, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_2', 'Bursa', to_timestamp(1700000000), null::timestamptz, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(customer_id, address_city, valid_from, valid_to, _loaded_at)
+    expect:
+      rows:
+        - {customer_id: cus_1, address_city: İzmir, valid_from: "2023-11-14 22:13:20+00", valid_to: "2023-11-14 22:15:00+00"}
+        - {customer_id: cus_1, address_city: Ankara, valid_from: "2023-11-14 22:15:00+00", valid_to: null}
+
+  - name: first_incremental_run_on_empty_dim
+    description: >
+      Incremental run against an existing but empty dim: max(_loaded_at) is null, so every
+      id counts as changed and is built.
+    model: dim_customer
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: ref('int_customer__changes')
+        format: sql
+        rows: |
+          select object_id, changed_at, 'event' as source, null::varchar as event_id,
+                 null::varchar as event_type, is_deleted, true as history_complete,
+                 null::varchar as email, null::varchar as name, null::varchar as phone,
+                 null::varchar as address_line1, address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 md5(address_city) as row_hash, order_seq::bigint as order_seq,
+                 null::integer as type_rank, null::integer as _api_rank, null::varchar as _run_id,
+                 _loaded_at
+          from (values
+            ('cus_1', to_timestamp(1700000000), 'İzmir', false, 1, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_2', to_timestamp(1700000000), 'Bursa', false, 1, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(object_id, changed_at, address_city, is_deleted, order_seq, _loaded_at)
+      - input: this
+        format: sql
+        rows: |
+          select null::varchar as customer_sk, null::varchar as customer_id, null::varchar as email,
+                 null::varchar as name, null::varchar as phone, null::varchar as address_line1,
+                 null::varchar as address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 null::timestamptz as valid_from, null::timestamptz as valid_to, null::boolean as is_current,
+                 null::boolean as is_deleted, null::boolean as history_complete, null::varchar as row_hash,
+                 null::timestamptz as _loaded_at
+          where false
+    expect:
+      rows:
+        - {customer_id: cus_1, address_city: İzmir, is_current: true}
+        - {customer_id: cus_2, address_city: Bursa, is_current: true}
+
+  - name: deleted_customer_final_row_is_current
+    description: >
+      A delete closes the previous version and adds a final open version flagged deleted.
+      Surrogate key = md5(id || '|' || valid_from as UTC text).
+    model: dim_customer
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_customer__changes')
+        format: sql
+        rows: |
+          select object_id, changed_at, 'event' as source, null::varchar as event_id,
+                 null::varchar as event_type, is_deleted, true as history_complete,
+                 null::varchar as email, null::varchar as name, null::varchar as phone,
+                 null::varchar as address_line1, address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 md5(address_city) as row_hash, order_seq::bigint as order_seq,
+                 null::integer as type_rank, null::integer as _api_rank, null::varchar as _run_id,
+                 _loaded_at
+          from (values
+            ('cus_1', to_timestamp(1700000000), 'İzmir', false, 1, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_1', to_timestamp(1700000100), 'İzmir', true, 2, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(object_id, changed_at, address_city, is_deleted, order_seq, _loaded_at)
+    expect:
+      rows:
+        - {customer_sk: 6cd13a70405de3f5c253e7fc122f56be, customer_id: cus_1, valid_from: "2023-11-14 22:13:20+00",
+           valid_to: "2023-11-14 22:15:00+00", is_current: false, is_deleted: false}
+        - {customer_sk: 7e3679cb40e92494315dfa82f866c404, customer_id: cus_1, valid_from: "2023-11-14 22:15:00+00",
+           valid_to: null, is_current: true, is_deleted: true}
+
+  - name: same_second_versions_keep_final_state
+    description: >
+      Two change rows share t2; only the later one by order_seq (the final state of that
+      second) becomes a version, so valid_from stays unique per id.
+    model: dim_customer
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_customer__changes')
+        format: sql
+        rows: |
+          select object_id, changed_at, 'event' as source, null::varchar as event_id,
+                 null::varchar as event_type, is_deleted, true as history_complete,
+                 null::varchar as email, null::varchar as name, null::varchar as phone,
+                 null::varchar as address_line1, address_city, null::varchar as address_postal_code,
+                 null::varchar as address_country, null::varchar as currency, null::boolean as delinquent,
+                 md5(address_city) as row_hash, order_seq::bigint as order_seq,
+                 null::integer as type_rank, null::integer as _api_rank, null::varchar as _run_id,
+                 _loaded_at
+          from (values
+            ('cus_1', to_timestamp(1700000000), 'İzmir', false, 1, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_1', to_timestamp(1700000100), 'Ankara', false, 2, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_1', to_timestamp(1700000100), 'Bursa', false, 3, '2023-12-01 00:00:00+00'::timestamptz),
+            ('cus_1', to_timestamp(1700000200), 'Konya', false, 4, '2023-12-01 00:00:00+00'::timestamptz)
+          ) t(object_id, changed_at, address_city, is_deleted, order_seq, _loaded_at)
+    expect:
+      rows:
+        - {customer_id: cus_1, address_city: İzmir, valid_from: "2023-11-14 22:13:20+00", valid_to: "2023-11-14 22:15:00+00"}
+        - {customer_id: cus_1, address_city: Bursa, valid_from: "2023-11-14 22:15:00+00", valid_to: "2023-11-14 22:16:40+00"}
+        - {customer_id: cus_1, address_city: Konya, valid_from: "2023-11-14 22:16:40+00", valid_to: null}

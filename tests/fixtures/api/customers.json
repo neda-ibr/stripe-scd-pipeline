@@ -1,0 +1,4 @@
+[
+  {"id": "cus_1", "object": "customer", "created": 1764500000, "email": "ada@example.com", "name": "Ada Example", "livemode": false},
+  {"id": "cus_2", "object": "customer", "created": 1764500100, "email": "bob@example.com", "name": "Bob Example", "livemode": false}
+]

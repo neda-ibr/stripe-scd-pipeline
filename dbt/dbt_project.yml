@@ -1,0 +1,22 @@
+name: stripe_scd
+version: "0.1.0"
+config-version: 2
+profile: stripe_scd
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "logs"]
+
+vars:
+  lake_root: "../fixtures/lake"
+
+models:
+  stripe_scd:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: view
+    marts:
+      +materialized: table

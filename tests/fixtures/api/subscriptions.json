@@ -1,0 +1,4 @@
+[
+  {"id": "sub_1", "object": "subscription", "created": 1764500400, "customer": "cus_1", "status": "active"},
+  {"id": "sub_2", "object": "subscription", "created": 1764500500, "customer": "cus_2", "status": "canceled"}
+]
